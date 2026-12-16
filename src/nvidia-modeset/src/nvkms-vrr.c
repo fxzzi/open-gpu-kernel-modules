@@ -1218,6 +1218,15 @@ VrrUnstallTimer(void *dataPtr, NvU32 dataU32)
  */
 #define NVKMS_VRR_LFC_TIMER_SLACK_US  100
 
+static void LfcEvent(const NVDispEvoRec *pDispEvo, const NvU32 apiHead,
+                     const enum NvKmsVrrLfcEvent event)
+{
+    const NVDevEvoRec *pDevEvo = pDispEvo->pDevEvo;
+
+    nvkms_vrr_lfc_event(pDevEvo->pSubDevices[pDispEvo->displayOwner]->gpuId,
+                        apiHead, event);
+}
+
 static NvU32 LfcMidPointDelta(const NvU32 frameUs, const NvU32 multiplier,
                               const NvU32 midPointUs)
 {
@@ -1418,7 +1427,8 @@ static void LfcRepeatTimer(void *dataPtr, NvU32 apiHead)
     }
 
     if (LfcFlipPending(pDispEvo, apiHead)) {
-        nvkms_vrr_lfc_event(apiHead, NVKMS_VRR_LFC_EVENT_SKIP_FLIP_PENDING);
+        LfcEvent(pDispEvo, apiHead,
+                 NVKMS_VRR_LFC_EVENT_SKIP_FLIP_PENDING);
         return;
     }
 
@@ -1426,7 +1436,7 @@ static void LfcRepeatTimer(void *dataPtr, NvU32 apiHead)
     nowUs = nvkms_get_usec();
     if ((nowUs + minUs + NVKMS_VRR_LFC_GUARD_US) >
         (pLfc->lastFlipUs + pLfc->frameUs)) {
-        nvkms_vrr_lfc_event(apiHead, NVKMS_VRR_LFC_EVENT_SKIP_LATE);
+        LfcEvent(pDispEvo, apiHead, NVKMS_VRR_LFC_EVENT_SKIP_LATE);
         return;
     }
 
@@ -1437,7 +1447,7 @@ static void LfcRepeatTimer(void *dataPtr, NvU32 apiHead)
     }
 
     pLfc->lastRepeatUs = nowUs;
-    nvkms_vrr_lfc_event(apiHead, NVKMS_VRR_LFC_EVENT_REPEAT);
+    LfcEvent(pDispEvo, apiHead, NVKMS_VRR_LFC_EVENT_REPEAT);
 
     if (--pLfc->repeatsLeft > 0) {
         LfcScheduleRepeat(pDispEvo, apiHead, nowUs,
@@ -1478,12 +1488,12 @@ static void LfcNewFrame(NVDispEvoPtr pDispEvo, const NvU32 apiHead,
                 pLfc->collisionScore--;
             }
         } else {
-            nvkms_vrr_lfc_event(apiHead, NVKMS_VRR_LFC_EVENT_COLLISION);
+            LfcEvent(pDispEvo, apiHead, NVKMS_VRR_LFC_EVENT_COLLISION);
 
             pLfc->collisionScore += NVKMS_VRR_LFC_COLLISION_COST;
             if (pLfc->collisionScore >=
                 (NVKMS_VRR_LFC_MAX_COLLISIONS * NVKMS_VRR_LFC_COLLISION_COST)) {
-                nvkms_vrr_lfc_event(apiHead, NVKMS_VRR_LFC_EVENT_BACKOFF);
+                LfcEvent(pDispEvo, apiHead, NVKMS_VRR_LFC_EVENT_BACKOFF);
                 pLfc->collisionScore = 0;
                 pLfc->backoffUntilUs = frameStartUs + NVKMS_VRR_LFC_BACKOFF_US;
             }
