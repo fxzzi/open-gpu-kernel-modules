@@ -2166,6 +2166,9 @@ typedef struct _NVVrrLfcState {
     NvU32 multiplier;
     NvU32 repeatsLeft;
     NvU32 collisions;
+    // Flips that will call nvVrrLfcNotifyFlipLatched() when they take effect.
+    NvU32 latchesPending;
+    NvBool pendingTearing;
     NvBool active;
 } NVVrrLfcState;
 

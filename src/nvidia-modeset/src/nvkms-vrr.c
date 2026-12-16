@@ -1438,14 +1438,17 @@ static void LfcRepeatTimer(void *dataPtr, NvU32 apiHead)
 }
 
 /*!
- * Update LFC for a flip with a new frame on an apiHead.
+ * Update LFC for a new frame on an apiHead.
+ *
+ * \param[in] frameStartUs  When the frame started scanning out, or as close to
+ *                          that as is known.
  */
-void nvVrrLfcNotifyFlip(NVDispEvoPtr pDispEvo, const NvU32 apiHead,
-                        const NvBool tearing)
+static void LfcNewFrame(NVDispEvoPtr pDispEvo, const NvU32 apiHead,
+                        const NvBool tearing, const NvU64 frameStartUs)
 {
     NVVrrLfcState *pLfc = &pDispEvo->vrr.lfc[apiHead];
-    const NvU64 nowUs = nvkms_get_usec();
-    const NvU64 intervalUs = nowUs - pLfc->lastFlipUs;
+    const NvU64 intervalUs = (frameStartUs > pLfc->lastFlipUs) ?
+        (frameStartUs - pLfc->lastFlipUs) : NV_U64_MAX;
     const NvU64 lastRepeatUs = pLfc->lastRepeatUs;
     const NvU32 prevIntervalUs = pLfc->lastIntervalUs;
     NvU32 minUs = 0, maxUs = 0, marginUs, maxFrameUs;
@@ -1459,10 +1462,10 @@ void nvVrrLfcNotifyFlip(NVDispEvoPtr pDispEvo, const NvU32 apiHead,
     pLfc->lastIntervalUs =
         ((pLfc->lastFlipUs != 0) && (intervalUs <= NVKMS_VRR_LFC_MAX_FRAME_US)) ?
             intervalUs : 0;
-    pLfc->lastFlipUs = nowUs;
+    pLfc->lastFlipUs = frameStartUs;
 
-    if (haveRange && (lastRepeatUs != 0)) {
-        if ((nowUs - lastRepeatUs) >= minUs) {
+    if (haveRange && (lastRepeatUs != 0) && (frameStartUs > lastRepeatUs)) {
+        if ((frameStartUs - lastRepeatUs) >= minUs) {
             pLfc->collisions = 0;
         } else {
             nvkms_vrr_lfc_event(apiHead, NVKMS_VRR_LFC_EVENT_COLLISION);
@@ -1470,7 +1473,7 @@ void nvVrrLfcNotifyFlip(NVDispEvoPtr pDispEvo, const NvU32 apiHead,
             if (++pLfc->collisions >= NVKMS_VRR_LFC_MAX_COLLISIONS) {
                 nvkms_vrr_lfc_event(apiHead, NVKMS_VRR_LFC_EVENT_BACKOFF);
                 pLfc->collisions = 0;
-                pLfc->backoffUntilUs = nowUs + NVKMS_VRR_LFC_BACKOFF_US;
+                pLfc->backoffUntilUs = frameStartUs + NVKMS_VRR_LFC_BACKOFF_US;
             }
         }
     }
@@ -1478,7 +1481,7 @@ void nvVrrLfcNotifyFlip(NVDispEvoPtr pDispEvo, const NvU32 apiHead,
     // A tearing flip doesn't have to wait for a scanout to finish.
     if (!nvkms_vrr_lfc() || tearing || !haveRange ||
         (pLfc->lastIntervalUs == 0) || (prevIntervalUs == 0) ||
-        (nowUs < pLfc->backoffUntilUs)) {
+        (frameStartUs < pLfc->backoffUntilUs)) {
         pLfc->active = FALSE;
         pLfc->multiplier = 0;
         return;
@@ -1515,9 +1518,67 @@ void nvVrrLfcNotifyFlip(NVDispEvoPtr pDispEvo, const NvU32 apiHead,
                                            maxFrameUs, pLfc->multiplier);
 
     if (pLfc->multiplier > 1) {
+        const NvU64 nowUs = nvkms_get_usec();
+
         pLfc->repeatsLeft = pLfc->multiplier - 1;
         LfcScheduleRepeat(pDispEvo, apiHead, nowUs, nowUs);
     }
+}
+
+/*!
+ * Update LFC for a flip with a new frame on an apiHead.
+ *
+ * \param[in] latchEvent  Whether nvVrrLfcNotifyFlipLatched() will be called
+ *                        when the flip takes effect.
+ *
+ * Measure frames from when they start scanning out rather than from when they
+ * are flipped: a flip can wait for its acquire fence or for a scanout to
+ * finish, and repeats timed from the flip would then come too soon after the
+ * frame and leave uneven refreshes. Only fall back to the time of the flip if
+ * it won't signal its completion.
+ */
+void nvVrrLfcNotifyFlip(NVDispEvoPtr pDispEvo, const NvU32 apiHead,
+                        const NvBool tearing, const NvBool latchEvent)
+{
+    NVVrrLfcState *pLfc = &pDispEvo->vrr.lfc[apiHead];
+
+    if (!latchEvent) {
+        LfcNewFrame(pDispEvo, apiHead, tearing, nvkms_get_usec());
+        return;
+    }
+
+    // Don't repeat the current frame anymore: the new one is on its way.
+    nvkms_free_timer(pLfc->repeatTimer);
+    pLfc->repeatTimer = NULL;
+    pLfc->repeatsLeft = 0;
+
+    pLfc->latchesPending++;
+    pLfc->pendingTearing = tearing;
+}
+
+/*!
+ * Update LFC for a flip on the main layer of an apiHead that took effect.
+ *
+ * \param[in] latchUs  When the flip took effect.
+ */
+void nvVrrLfcNotifyFlipLatched(NVDispEvoPtr pDispEvo, const NvU32 apiHead,
+                               const NvU64 latchUs)
+{
+    NVVrrLfcState *pLfc;
+
+    if (apiHead >= ARRAY_LEN(pDispEvo->vrr.lfc)) {
+        return;
+    }
+
+    pLfc = &pDispEvo->vrr.lfc[apiHead];
+
+    // The flip was submitted before LFC was reset, or didn't ask for this.
+    if (pLfc->latchesPending == 0) {
+        return;
+    }
+
+    pLfc->latchesPending--;
+    LfcNewFrame(pDispEvo, apiHead, pLfc->pendingTearing, latchUs);
 }
 
 static void VrrLfcCancelOneDisp(NVDispEvoPtr pDispEvo)
