@@ -2165,7 +2165,7 @@ typedef struct _NVVrrLfcState {
     NvU32 frameUs;
     NvU32 multiplier;
     NvU32 repeatsLeft;
-    NvU32 collisions;
+    NvU32 collisionScore;
     NvBool active;
 } NVVrrLfcState;
 
