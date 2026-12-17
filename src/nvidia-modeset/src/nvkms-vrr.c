@@ -1400,8 +1400,8 @@ static void LfcScheduleRepeat(NVDispEvoPtr pDispEvo, const NvU32 apiHead,
     NVVrrLfcState *pLfc = &pDispEvo->vrr.lfc[apiHead];
     const NvU64 targetUs =
         NV_MAX(pLfc->lastFlipUs +
-               (((NvU64)(pLfc->multiplier - pLfc->repeatsLeft) * pLfc->frameUs) /
-                pLfc->multiplier),
+               ((NvU64)(pLfc->refreshes - pLfc->repeatsLeft) *
+                pLfc->repeatIntervalUs),
                earliestUs);
 
     pLfc->repeatTimer =
@@ -1434,8 +1434,7 @@ static void LfcRepeatTimer(void *dataPtr, NvU32 apiHead)
 
     // If this timer ran late, a repeat could collide with the next frame.
     nowUs = nvkms_get_usec();
-    if ((nowUs + minUs + NVKMS_VRR_LFC_GUARD_US) >
-        (pLfc->lastFlipUs + pLfc->frameUs)) {
+    if ((nowUs + minUs + NVKMS_VRR_LFC_GUARD_US) > pLfc->nextFrameUs) {
         LfcEvent(pDispEvo, apiHead, NVKMS_VRR_LFC_EVENT_SKIP_LATE);
         return;
     }
@@ -1465,10 +1464,7 @@ static void LfcNewFrame(NVDispEvoPtr pDispEvo, const NvU32 apiHead,
                         const NvBool tearing, const NvU64 frameStartUs)
 {
     NVVrrLfcState *pLfc = &pDispEvo->vrr.lfc[apiHead];
-    const NvU64 intervalUs = (frameStartUs > pLfc->lastFlipUs) ?
-        (frameStartUs - pLfc->lastFlipUs) : NV_U64_MAX;
     const NvU64 lastRepeatUs = pLfc->lastRepeatUs;
-    const NvU32 prevIntervalUs = pLfc->lastIntervalUs;
     NvU32 minUs = 0, maxUs = 0, marginUs, maxFrameUs, engageUs, hysteresisUs;
     const NvBool haveRange =
         LfcGetRefreshRange(pDispEvo, apiHead, &minUs, &maxUs);
@@ -1477,9 +1473,6 @@ static void LfcNewFrame(NVDispEvoPtr pDispEvo, const NvU32 apiHead,
     pLfc->repeatTimer = NULL;
     pLfc->repeatsLeft = 0;
     pLfc->lastRepeatUs = 0;
-    pLfc->lastIntervalUs =
-        ((pLfc->lastFlipUs != 0) && (intervalUs <= NVKMS_VRR_LFC_MAX_FRAME_US)) ?
-            intervalUs : 0;
     pLfc->lastFlipUs = frameStartUs;
 
     if (haveRange && (lastRepeatUs != 0) && (frameStartUs > lastRepeatUs)) {
@@ -1502,14 +1495,14 @@ static void LfcNewFrame(NVDispEvoPtr pDispEvo, const NvU32 apiHead,
 
     // A tearing flip doesn't have to wait for a scanout to finish.
     if (!nvkms_vrr_lfc() || tearing || !haveRange ||
-        (pLfc->lastIntervalUs == 0) || (prevIntervalUs == 0) ||
+        (pLfc->lastIntervalUs == 0) || (pLfc->prevIntervalUs == 0) ||
         (frameStartUs < pLfc->backoffUntilUs)) {
         pLfc->active = FALSE;
         pLfc->multiplier = 0;
         return;
     }
 
-    pLfc->frameUs = NV_MIN(pLfc->lastIntervalUs, prevIntervalUs);
+    pLfc->frameUs = NV_MIN(pLfc->lastIntervalUs, pLfc->prevIntervalUs);
 
     marginUs = NV_MIN(maxUs - (2 * minUs), NVKMS_VRR_LFC_MAX_MARGIN_US);
     maxFrameUs = maxUs - marginUs;
@@ -1547,11 +1540,52 @@ static void LfcNewFrame(NVDispEvoPtr pDispEvo, const NvU32 apiHead,
                                            maxFrameUs, pLfc->multiplier);
 
     if (pLfc->multiplier > 1) {
-        const NvU64 nowUs = nvkms_get_usec();
+        /*
+         * Spread the repeats between when this frame started scanning out and
+         * when the next one is due. The frame can start late, e.g. after a
+         * refresh in progress, and the next one is still due on time.
+         */
+        const NvU64 nextFrameUs = pLfc->lastSubmitUs + pLfc->frameUs;
+        const NvU32 minIntervalUs = minUs + NVKMS_VRR_LFC_GUARD_US;
+        const NvU64 spanUs = (nextFrameUs > frameStartUs) ?
+            (nextFrameUs - frameStartUs) : 0;
+        NvU32 refreshes = pLfc->multiplier;
 
-        pLfc->repeatsLeft = pLfc->multiplier - 1;
-        LfcScheduleRepeat(pDispEvo, apiHead, nowUs, nowUs);
+        while ((refreshes > 1) && ((spanUs / refreshes) < minIntervalUs)) {
+            refreshes--;
+        }
+
+        if (refreshes > 1) {
+            const NvU64 nowUs = nvkms_get_usec();
+
+            pLfc->nextFrameUs = nextFrameUs;
+            pLfc->refreshes = refreshes;
+            pLfc->repeatIntervalUs = spanUs / refreshes;
+            pLfc->repeatsLeft = refreshes - 1;
+            LfcScheduleRepeat(pDispEvo, apiHead, nowUs, nowUs);
+        }
     }
+}
+
+/*!
+ * Record when a flip with a new frame was submitted.
+ *
+ * Frame durations come from the submits, which follow the client's pacing.
+ * When frames take effect doesn't: a refresh in progress delays a frame by up
+ * to a scanout, and the hardware timer's refreshes below the minimum refresh
+ * rate do so every other frame. Measuring those would keep LFC from engaging
+ * in exactly the case it is for.
+ */
+static void LfcRecordSubmit(NVVrrLfcState *pLfc, const NvU64 nowUs)
+{
+    const NvU64 intervalUs = (nowUs > pLfc->lastSubmitUs) ?
+        (nowUs - pLfc->lastSubmitUs) : NV_U64_MAX;
+
+    pLfc->prevIntervalUs = pLfc->lastIntervalUs;
+    pLfc->lastIntervalUs =
+        ((pLfc->lastSubmitUs != 0) && (intervalUs <= NVKMS_VRR_LFC_MAX_FRAME_US)) ?
+            (NvU32)intervalUs : 0;
+    pLfc->lastSubmitUs = nowUs;
 }
 
 /*!
@@ -1560,19 +1594,22 @@ static void LfcNewFrame(NVDispEvoPtr pDispEvo, const NvU32 apiHead,
  * \param[in] latchEvent  Whether nvVrrLfcNotifyFlipLatched() will be called
  *                        when the flip takes effect.
  *
- * Measure frames from when they start scanning out rather than from when they
- * are flipped: a flip can wait for its acquire fence or for a scanout to
- * finish, and repeats timed from the flip would then come too soon after the
- * frame and leave uneven refreshes. Only fall back to the time of the flip if
- * it won't signal its completion.
+ * Time the repeats from when the frame starts scanning out rather than from
+ * when it is flipped: a flip can wait for its acquire fence or for a scanout
+ * to finish, and repeats timed from the flip would then come too soon after
+ * the frame and leave uneven refreshes. Only fall back to the time of the
+ * flip if it won't signal its completion.
  */
 void nvVrrLfcNotifyFlip(NVDispEvoPtr pDispEvo, const NvU32 apiHead,
                         const NvBool tearing, const NvBool latchEvent)
 {
     NVVrrLfcState *pLfc = &pDispEvo->vrr.lfc[apiHead];
+    const NvU64 nowUs = nvkms_get_usec();
+
+    LfcRecordSubmit(pLfc, nowUs);
 
     if (!latchEvent) {
-        LfcNewFrame(pDispEvo, apiHead, tearing, nvkms_get_usec());
+        LfcNewFrame(pDispEvo, apiHead, tearing, nowUs);
         return;
     }
 

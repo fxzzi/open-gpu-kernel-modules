@@ -2158,12 +2158,22 @@ typedef struct _NVDispVblankApiHeadState {
 
 typedef struct _NVVrrLfcState {
     nvkms_timer_handle_t *repeatTimer;
+    // When the current frame started scanning out.
     NvU64 lastFlipUs;
+    // When the last flip with a new frame was submitted.
+    NvU64 lastSubmitUs;
+    // When the next frame is due.
+    NvU64 nextFrameUs;
     NvU64 lastRepeatUs;
     NvU64 backoffUntilUs;
+    // The last two intervals between submits.
     NvU32 lastIntervalUs;
+    NvU32 prevIntervalUs;
     NvU32 frameUs;
     NvU32 multiplier;
+    // Refreshes of the current frame, and the interval between them.
+    NvU32 refreshes;
+    NvU32 repeatIntervalUs;
     NvU32 repeatsLeft;
     NvU32 collisionScore;
     // Flips that will call nvVrrLfcNotifyFlipLatched() when they take effect.
