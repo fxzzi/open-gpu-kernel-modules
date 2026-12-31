@@ -134,6 +134,25 @@ MODULE_PARM_DESC(vrr_lfc_hw_timer,
                  "Low framerate compensation: let the display hardware time the "
                  "repeats, instead of a software timer (experimental)");
 
+static bool hdmi_freesync = true;
+module_param_named(hdmi_freesync, hdmi_freesync, bool, 0444);
+MODULE_PARM_DESC(hdmi_freesync,
+                 "Enable AMD FreeSync over HDMI (AMD VSDB + SPD InfoFrame 0x83) "
+                 "when HDMI Forum VRR is absent, disabled, or reports a lower "
+                 "maximum refresh rate");
+
+static bool hdmi_forum_vrr = true;
+module_param_named(hdmi_forum_vrr, hdmi_forum_vrr, bool, 0444);
+MODULE_PARM_DESC(hdmi_forum_vrr,
+                 "Allow HDMI Forum VRR (HF-VSDB and VTEM 0x7F); preferred when "
+                 "it covers at least the same maximum refresh rate as FreeSync");
+
+static bool hdmi_freesync_desktop_mode = true;
+module_param_named(hdmi_freesync_desktop_mode, hdmi_freesync_desktop_mode, bool, 0644);
+MODULE_PARM_DESC(hdmi_freesync_desktop_mode,
+                 "Set AMD FreeSync SPD Active bit whenever FreeSync is enabled "
+                 "(matches Linux freesync_on_desktop behavior)");
+
 /* These parameters are used for fault injection tests.  Normally the defaults
  * should be used. */
 MODULE_PARM_DESC(fail_malloc, "Fail the Nth call to nvkms_alloc");
@@ -337,6 +356,21 @@ NvBool nvkms_vrr_lfc_lowest_multiplier(void)
 NvBool nvkms_vrr_lfc_hw_timer(void)
 {
     return READ_ONCE(vrr_lfc_hw_timer);
+}
+
+NvBool nvkms_hdmi_freesync(void)
+{
+    return READ_ONCE(hdmi_freesync);
+}
+
+NvBool nvkms_hdmi_forum_vrr(void)
+{
+    return READ_ONCE(hdmi_forum_vrr);
+}
+
+NvBool nvkms_hdmi_freesync_desktop_mode(void)
+{
+    return READ_ONCE(hdmi_freesync_desktop_mode);
 }
 
 noinline void nvkms_vrr_lfc_event(NvU32 gpuId, NvU32 apiHead,
